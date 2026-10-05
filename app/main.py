@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
@@ -28,6 +29,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import config, security
 from .downloader import run_job
@@ -233,6 +235,47 @@ async def _auth_error_handler(request: Request, exc: security.AuthError):
 @app.exception_handler(security.ValidationError)
 async def _validation_error_handler(request: Request, exc: security.ValidationError):
     return JSONResponse({"error": "invalid_request", "detail": str(exc)}, status_code=400)
+
+
+@app.exception_handler(RequestValidationError)
+async def _request_validation_handler(request: Request, exc: RequestValidationError):
+    """Normalise Pydantic's 422 into our 400 envelope.
+
+    Without this the browser shows "[object Object]" because FastAPI returns
+    `detail` as a list of error objects instead of a string.
+    """
+    errors = exc.errors()
+    first = errors[0] if errors else {}
+    loc = ".".join(str(p) for p in first.get("loc", ()) if p not in ("body", "query"))
+    msg = first.get("msg", "リクエストが不正です")
+    detail = f"{loc}: {msg}" if loc else msg
+    return JSONResponse(
+        {"error": "invalid_request", "detail": detail, "errors": errors}, status_code=400
+    )
+
+
+_HTTP_SLUGS = {
+    400: "invalid_request",
+    401: "unauthorized",
+    403: "forbidden",
+    404: "not_found",
+    405: "method_not_allowed",
+    410: "expired",
+    429: "rate_limited",
+    500: "internal_error",
+    503: "busy",
+}
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_exception_handler(request: Request, exc: StarletteHTTPException):
+    """Keep one consistent JSON error shape for every status code."""
+    detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+    return JSONResponse(
+        {"error": _HTTP_SLUGS.get(exc.status_code, "error"), "detail": detail},
+        status_code=exc.status_code,
+        headers=getattr(exc, "headers", None),
+    )
 
 
 # ---------------------------------------------------------------------------

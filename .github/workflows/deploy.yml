@@ -1,0 +1,113 @@
+name: Test & Deploy to Railway
+
+# pushのみで発火（pull_requestでは発火させない）。
+# publicリポジトリでforkからのPRにsecretsを渡さないための安全側設計です。
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - ".github/workflows/bump-ytdlp.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: railway-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # tests/ は fastapi も yt-dlp もインストールせずに走ります（スタブ化済み）
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Syntax check
+        run: |
+          python -m compileall -q app tools tests
+      - name: Unit tests (pure logic)
+        run: python tests/test_app.py
+      - name: HTTP layer tests (stubbed FastAPI)
+        run: python tests/test_http.py
+
+  # 実物の yt-dlp + Deno + ffmpeg でパイプラインをE2E検証します。
+  # ubuntu-latest には ffmpeg がプリインストール済みなので、
+  # ffmpegで生成したサンプル動画を localhost 配信してフル経路を回せます。
+  # YouTube本体はGHのIPをbot判定で弾くのが普通なので、そこは SKIP 扱い（失敗にしない）。
+  #
+  # deploy の必須条件にはしていません: PyPI やネットワークの一時不調で
+  # デプロイ自体が止まるのを避けるためです（結果は Actions 上で確認できます）。
+  live-test:
+    name: E2E (real yt-dlp + ffmpeg)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Check ffmpeg
+        run: |
+          ffmpeg -hide_banner -version | head -1
+          ffprobe -version | head -1
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Verify toolchain
+        run: |
+          python -c "from yt_dlp.version import __version__ as v; print('yt-dlp', v)"
+          python -c "import deno; print('deno ->', deno.find_deno_bin())"
+          deno --version | head -1
+          python -c "import yt_dlp_ejs; print('yt-dlp-ejs: installed')"
+
+      - name: Run live test
+        run: python tests/test_live.py
+
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Railway CLI
+        run: npm i -g @railway/cli
+
+      - name: Deploy
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          if [ -z "$RAILWAY_TOKEN" ]; then
+            echo "::error::RAILWAY_TOKEN が未設定です。"
+            echo "  1) Railway ダッシュボード → Project Settings → Tokens で Project Token を発行"
+            echo "  2) GitHub リポジトリ → Settings → Secrets and variables → Actions に RAILWAY_TOKEN を登録"
+            exit 1
+          fi
+          # --ci : ビルドログを流して終了。失敗時は exit 1 になるので job も赤くなります。
+          # 注意: コミットメッセージをここに展開しないこと（複数行/クォートで壊れる＋インジェクション）
+          railway up --ci --message "gha ${GITHUB_SHA::7}"
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "### ✅ Railway にデプロイしました"
+            echo ""
+            echo "- commit: \`${GITHUB_SHA::7}\`"
+            echo "- 公開URLは \`railway domain\` で発行したものを確認してください"
+            echo "- ログ: \`railway logs\`"
+          } >> "$GITHUB_STEP_SUMMARY"

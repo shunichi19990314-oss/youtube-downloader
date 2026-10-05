@@ -116,7 +116,16 @@ def build_opts(job: Job, workdir: Path, hooks: dict[str, Any]) -> dict[str, Any]
 
     if kind == "mp4":
         opts["merge_output_format"] = "mp4"
-        opts.setdefault("postprocessors", [])
+        # merge_output_format only applies when separate video+audio streams are
+        # merged. If YouTube only offers a pre-muxed webm (VP9+Opus) at the
+        # requested height we would otherwise hand back a .webm for an "MP4"
+        # request. FFmpegVideoRemuxer stream-copies (no re-encode, no quality
+        # loss) and is a no-op when the file is already mp4.
+        # Verified: ffmpeg 5.1 (Debian bookworm) muxes VP9+Opus into MP4 fine.
+        opts["postprocessors"] = [
+            {"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"},  # yt-dlp's own spelling
+            {"key": "FFmpegMetadata"},
+        ]
     elif kind == "mp3":
         opts["postprocessors"] = [
             {
@@ -440,7 +449,12 @@ def build_filename(job: Job, info: dict[str, Any], ext: str) -> str:
     title = sanitize_filename(job.title or info.get("id") or "video", restricted=False)
     title = title.strip()[:120] or "video"
     vid = sanitize_filename(str(info.get("id") or job.video_id or ""), restricted=True)
-    name = f"{title} [{vid}].{ext}" if vid else f"{title}.{ext}"
+    # Skip the "[id]" suffix when it would just repeat the title, which happens
+    # with extractors that use the file/URL name as both (e.g. generic).
+    if vid and vid.lower() not in title.lower():
+        name = f"{title} [{vid}].{ext}"
+    else:
+        name = f"{title}.{ext}"
     return sanitize_filename(name, restricted=False)[:180] or f"video.{ext}"
 
 

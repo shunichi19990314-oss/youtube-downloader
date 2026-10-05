@@ -1,0 +1,100 @@
+name: Bump yt-dlp (weekly self-heal)
+
+# YouTube は数週間ごとに yt-dlp の抽出処理を壊します。
+# 毎週 PyPI の最新版に追従してコミット & その場で再デプロイすることで、
+# 「ある日突然全部 403 になる」を放置しないで済むようにします。
+#
+# 注意: GITHUB_TOKEN で作ったコミットは他ワークフローを起動しません
+#       （GitHub の再帰防止仕様）。そのため deploy.yml に頼らず、
+#       このジョブ内で railway up まで実行しています。
+
+on:
+  schedule:
+    - cron: "0 3 * * 1" # 毎週月曜 03:00 UTC (JST 12:00)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bump-ytdlp
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Bump & redeploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve latest yt-dlp version
+        id: latest
+        run: |
+          V=$(python3 -c "import json,urllib.request as u;print(json.load(u.urlopen('https://pypi.org/pypi/yt-dlp/json'))['info']['version'])")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "latest yt-dlp = $V"
+
+      - name: Update requirements.txt if needed
+        id: bump
+        run: |
+          NEW="${{ steps.latest.outputs.version }}"
+          CUR=$(sed -n 's/^yt-dlp\[default\]>=//p' requirements.txt)
+          echo "current pin = ${CUR:-<none>}"
+          if [ -z "$CUR" ]; then
+            echo "::error::requirements.txt に 'yt-dlp[default]>=<version>' 行が見つかりません"
+            exit 1
+          fi
+          if [ "$CUR" = "$NEW" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "すでに最新です。何もしません。"
+          else
+            sed -i "s|^yt-dlp\[default\]>=.*|yt-dlp[default]>=$NEW|" requirements.txt
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git --no-pager diff -- requirements.txt
+          fi
+
+      # 先にテスト（依存パッケージ不要）
+      - name: Tests
+        if: steps.bump.outputs.changed == 'true'
+        run: |
+          python tests/test_app.py
+          python tests/test_http.py
+
+      - name: Commit
+        if: steps.bump.outputs.changed == 'true'
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "chore: bump yt-dlp to ${{ steps.latest.outputs.version }}"
+          file_pattern: requirements.txt
+
+      # GITHUB_TOKEN のコミットでは deploy.yml が起動しないので、ここで直接デプロイ
+      - name: Redeploy to Railway
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          if [ -z "$RAILWAY_TOKEN" ]; then
+            echo "::warning::RAILWAY_TOKEN が未設定のため、bumpのコミットだけ行いました。手動で railway up してください。"
+            exit 0
+          fi
+          npm i -g @railway/cli
+          railway up --ci --message "chore: yt-dlp ${{ steps.latest.outputs.version }}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### yt-dlp bump"
+            echo ""
+            echo "- latest: \`${{ steps.latest.outputs.version }}\`"
+            echo "- changed: \`${{ steps.bump.outputs.changed }}\`"
+            if [ "${{ steps.bump.outputs.changed }}" = "true" ]; then
+              echo "- ✅ 再デプロイまで実行しました"
+            else
+              echo "- 変更なし（スキップ）"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

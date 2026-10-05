@@ -28,7 +28,37 @@ sys.modules.update({"yt_dlp": yt, "yt_dlp.utils": utils})
 fastapi = types.ModuleType("fastapi")
 responses = types.ModuleType("fastapi.responses")
 staticfiles = types.ModuleType("fastapi.staticfiles")
+fastapi_exceptions = types.ModuleType("fastapi.exceptions")
 pydantic = types.ModuleType("pydantic")
+starlette = types.ModuleType("starlette")
+starlette_exceptions = types.ModuleType("starlette.exceptions")
+
+
+class RequestValidationError(Exception):
+    """Mimics pydantic's error container closely enough for our handler."""
+
+    def __init__(self, errors=(), body=None):
+        super().__init__(str(errors))
+        self._errors = list(errors)
+        self.body = body
+
+    def errors(self):
+        return self._errors
+
+
+class HTTPException(Exception):
+    def __init__(self, status_code, detail="", headers=None):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+        self.headers = headers
+
+
+fastapi_exceptions.RequestValidationError = RequestValidationError
+starlette_exceptions.HTTPException = HTTPException
+fastapi.exceptions = fastapi_exceptions
+fastapi.HTTPException = HTTPException
+starlette.exceptions = starlette_exceptions
 
 class Response:
     def __init__(self, content=None, status_code=200, headers=None, media_type=None, **kw):
@@ -69,8 +99,15 @@ class BaseModel:
 def Field(default=None, **kw): return default
 pydantic.BaseModel = BaseModel; pydantic.Field = Field
 
-sys.modules.update({"fastapi": fastapi, "fastapi.responses": responses,
-                    "fastapi.staticfiles": staticfiles, "pydantic": pydantic})
+sys.modules.update({
+    "fastapi": fastapi,
+    "fastapi.responses": responses,
+    "fastapi.staticfiles": staticfiles,
+    "fastapi.exceptions": fastapi_exceptions,
+    "pydantic": pydantic,
+    "starlette": starlette,
+    "starlette.exceptions": starlette_exceptions,
+})
 
 import app.main as m
 print("imported app.main OK")
@@ -259,6 +296,24 @@ async def go():
     assert b"".join(r.content) == data
     assert not served2.exists(), "bytes=0- is a full delivery"
     print("full-range delivery reclaimed disk OK")
+
+# ---- error-envelope normalisation -----------------------------------------
+h = m._request_validation_handler
+r = asyncio.run(h(None, RequestValidationError(
+    [{"loc": ("body", "url"), "msg": "String should have at least 1 character"}])))
+assert r.status_code == 400, r.status_code
+assert r.content["error"] == "invalid_request"
+assert isinstance(r.content["detail"], str), "detail must be a string, not a list"
+assert "url" in r.content["detail"], r.content["detail"]
+print("422 -> 400 normalisation OK:", r.content["detail"])
+
+r = asyncio.run(m._http_exception_handler(None, HTTPException(404, "Not Found")))
+assert r.status_code == 404 and r.content["error"] == "not_found", r.content
+r = asyncio.run(m._http_exception_handler(None, HTTPException(405, "Method Not Allowed")))
+assert r.content["error"] == "method_not_allowed", r.content
+r = asyncio.run(m._http_exception_handler(None, HTTPException(418, "teapot")))
+assert r.content["error"] == "error", r.content
+print("HTTP error slugs OK")
 
 asyncio.run(go())
 print("ALL STUB CHECKS PASSED")

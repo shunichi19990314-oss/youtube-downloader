@@ -95,11 +95,16 @@ youtube-downloader/
 │   ├── util.py           # 依存ゼロの純関数（Range解析ほか）
 │   ├── templates/index.html
 │   └── static/{app.js,style.css}
+.github/workflows/
+│   ├── deploy.yml        # push → テスト → railway up --ci
+│   └── bump-ytdlp.yml    # 週次で yt-dlp を自動更新 & 再デプロイ
+├── requirements-dev.txt  # テスト用（httpx / pytest）
 ├── tools/make_preview.py # UIの静的プレビュー生成（依存なし）
 ├── docs/ui-preview.html  # ↑の出力。デプロイ前に見た目を確認できる
 └── tests/
-    ├── test_app.py       # 純粋ロジックの検証（依存パッケージ不要）
-    └── test_http.py      # HTTP層の検証（fastapi等をスタブ化・依存不要）
+    ├── test_app.py       # 純粋ロジック（依存パッケージ不要・124項目）
+    ├── test_http.py      # HTTP層（fastapi等をスタブ化・依存不要）
+    └── test_live.py      # 実物の yt-dlp/Deno/ffmpeg でE2E（要 requirements-dev）
 ```
 
 > **UIを先に確認したい場合**: `docs/ui-preview.html` をブラウザで開くと、
@@ -326,7 +331,7 @@ queued → metadata → downloading → processing → ready → (expired)
 
 | Code | 意味 |
 |---|---|
-| `400 invalid_request` | URLが不正・許可外ドメイン・未知の kind |
+| `400 invalid_request` | URLが不正・許可外ドメイン・未知の kind・スキーマ違反（Pydanticの422も400に正規化。`detail` は必ず文字列） |
 | `401 unauthorized` | トークン不正 |
 | `404 not_found` | ジョブID不明 |
 | `409 not_ready` | まだ完成していない |
@@ -375,6 +380,38 @@ python3 tests/test_http.py   # ルーティング・206/416・429/507・配信�
 python3 tools/make_preview.py  # docs/ui-preview.html を再生成
 ```
 
+### 実物でのE2E検証（デプロイ前に強くおすすめ）
+
+```bash
+pip install -r requirements-dev.txt   # fastapi / uvicorn / yt-dlp / deno / httpx
+# ffmpeg が必要:  macOS: brew install ffmpeg  |  Debian: apt install ffmpeg
+python3 tests/test_live.py                       # 既定は "Me at the zoo"（19秒）
+python3 tests/test_live.py https://youtu.be/XXXX # 任意のURLで
+```
+
+`test_live.py` は **YouTubeに依存しない自己完結の検証**を含みます。
+ffmpegでサンプル動画（H.264+AAC の mp4 と VP9+Opus の webm）を生成して
+localhost に配信し、yt-dlp の generic extractor 経由でフルパイプラインを回します:
+
+| 検証ケース | 期待結果 |
+|---|---|
+| `mp4` ← H.264+AAC | .mp4 / h264+aac（パススルー） |
+| `mp4` ← VP9+Opus webm | **.mp4 にリマックス（vp9+opus のまま・再エンコードなし）** |
+| `mp3` ← AAC / Opus | .mp3 / mp3 にトランスコード |
+| `m4a` ← AAC | **ストリームコピー**（無音質劣化・CPUほぼゼロ） |
+| `m4a` ← Opus | AAC にトランスコード |
+| 全ケース | ffprobeで実ストリーム検証 → Range 206 → 200 byte-exact → **配信後にファイル削除** → 再要求で410 → WORK_DIR残留0バイト |
+
+YouTube本体へのアクセスはデータセンターIPだと **botチェックで弾かれるのが普通**です。
+その場合テストは失敗ではなく `SKIP` として報告します（コードではなく環境側の問題）。
+本番で回避するには `YOUTUBE_COOKIES` / `PROXY_URL` を設定してください。
+
+> **なぜ webm → mp4 リマックスが必要か**: `merge_output_format=mp4` は「映像と音声を
+> 別々に落として結合するとき」しか効きません。指定画質が単一の webm（VP9+Opus）しか
+> 無いケースでは .webm がそのまま出てきてしまいます。そこで `FFmpegVideoRemuxer` を
+> 追加し、**再エンコードせずコンテナだけ MP4 に付け替え**ています
+> （ffmpeg 5.1 で VP9+Opus → MP4 のコピー mux が通ることを確認済み）。
+
 実物での結合確認は Docker 版でどうぞ。
 
 ---
@@ -410,26 +447,52 @@ git commit -am "chore: bump yt-dlp" && git push
 railway up          # or railway redeploy（イメージ再ビルド）
 ```
 
-GitHub Actions で **週次自動bump** を仕込むのがおすすめです:
+**このリポジトリには `.github/workflows/bump-ytdlp.yml` が入っています。**
+毎週月曜 03:00 UTC に PyPI の最新版へ追従し、テスト → コミット → **再デプロイまで自動**で行います。
+（`GITHUB_TOKEN` のコミットは他ワークフローを起動しない仕様なので、この1本で完結させています。）
 
-```yaml
-# .github/workflows/bump-ytdlp.yml
-name: bump yt-dlp
-on:
-  schedule: [{ cron: "0 3 * * 1" }]   # 毎週月曜
-  workflow_dispatch:
-jobs:
-  bump:
-    runs-on: ubuntu-latest
-    permissions: { contents: write }
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          V=$(curl -s https://pypi.org/pypi/yt-dlp/json | jq -r .info.version)
-          sed -i "s|^yt-dlp\[default\]>=.*|yt-dlp[default]>=$V|" requirements.txt
-      - uses: stefanzweifel/git-auto-commit-action@v5
-        with: { commit_message: "chore: bump yt-dlp" }
-```
+手動で今すぐ更新したい場合は GitHub → Actions → **Bump yt-dlp** → `Run workflow`。
+
+---
+
+## GitHub Actions で自動デプロイ
+
+`.github/workflows/deploy.yml` により、**main への push で テスト → Railway デプロイ** が走ります。
+
+### 事前準備（5分・一度だけ）
+
+1. **Railway の Project Token を発行**
+   Railway ダッシュボード → 対象プロジェクト → **Project Settings → Tokens → New Token**
+   （`railway init` / `railway up` で既にプロジェクトを作っておいてください。
+   CI は *暗黙のプロジェクト作成をしない* ため、先に1回デプロイして紐付けが必要です）
+
+2. **GitHub にシークレット登録**
+   リポジトリ → **Settings → Secrets and variables → Actions → New repository secret**
+   | Name | Value |
+   |---|---|
+   | `RAILWAY_TOKEN` | 手順1のトークン |
+
+3. push して確認
+   ```bash
+   git commit --allow-empty -m "ci: trigger deploy" && git push
+   ```
+   GitHub → **Actions** タブで `Test` → `Deploy` が緑になることを確認。
+
+### ワークフローの中身
+
+| ジョブ | 内容 |
+|---|---|
+| `test` | `tests/test_app.py` と `tests/test_http.py` を実行。**依存パッケージのインストール不要**なので数秒で終わります |
+| `live-test` | `requirements-dev.txt` を入れて `tests/test_live.py` を実行。実物の yt-dlp / Deno / ffmpeg で**マージ・MP3エンコード・リマックス・Range配信・配信後削除**まで検証します。`deploy` の必須条件にはしていません（PyPI等の一時不調でデプロイを止めないため） |
+| `deploy` | `railway up --ci`（ビルドログをストリームし、失敗したら exit 1 で job も赤くなる） |
+
+- `paths-ignore` により README や docs の変更ではデプロイが走りません
+- `pull_request` では発火しないため、**public リポジトリでも fork から secrets を触れません**
+- 同時実行は `concurrency` で直列化されます
+
+> **もっと簡単な代替案**: Railway ダッシュボード → サービス → **Settings → Source** で
+> GitHub リポジトリを直接接続すれば、Actions もシークレットも不要で push 時に自動デプロイされます。
+> 好みでどちらか一方を使ってください（両方有効にすると二重デプロイになります）。
 
 ---
 

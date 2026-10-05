@@ -156,6 +156,20 @@ with tempfile.TemporaryDirectory() as tmp:
         str(opts["postprocessors"]),
     )
 
+    # mp4 must promise an .mp4 container even when the source is a pre-muxed
+    # webm (VP9+Opus), which merge_output_format alone does not cover.
+    job = Job(id="x", url="u", kind="mp4", height=1080, workdir=wd)
+    opts = build_opts(job, wd, {})
+    keys = [p["key"] for p in opts["postprocessors"]]
+    check("mp4 remuxes to mp4", "FFmpegVideoRemuxer" in keys, str(keys))
+    eq(
+        "remux target",
+        next(p.get("preferedformat") for p in opts["postprocessors"]
+             if p["key"] == "FFmpegVideoRemuxer"),
+        "mp4",
+    )
+    check("mp4 writes metadata", "FFmpegMetadata" in keys, str(keys))
+
 # ---------------------------------------------------------------------------
 print("\n[ProgressTracker]")
 job = Job(id="j", url="u", kind="mp4")
@@ -253,6 +267,10 @@ name = build_filename(job, info, "mp4")
 check("no path separators", "/" not in name and "\\" not in name, name)
 check("has extension", name.endswith(".mp4"), name)
 check("keeps video id", "dQw4w9WgXcQ" in name, name)
+# when the extractor uses the file name as both title and id, do not duplicate it
+job_dup = Job(id="j", url="u", kind="mp4", title="sample_h264", video_id="sample_h264")
+name_dup = build_filename(job_dup, {"id": "sample_h264"}, "mp4")
+eq("no duplicated id in name", name_dup, "sample_h264.mp4")
 eq("mp4 mime", mime_for("a.mp4", "mp4"), "video/mp4")
 eq("mp3 mime", mime_for("a.mp3", "mp3"), "audio/mpeg")
 eq("m4a mime", mime_for("a.m4a", "m4a"), "audio/mp4")
