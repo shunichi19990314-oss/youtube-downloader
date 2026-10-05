@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0b0d12">
+<title>YouTube Downloader</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#9660;</text></svg>">
+</head>
+<body>
+<div class="shell">
+
+  <header class="head">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>
+      </svg>
+    </div>
+    <div>
+      <h1 id="app-title">YouTube Downloader</h1>
+      <p class="sub">URLを貼って、MP4動画またはMP3音声を取得します</p>
+    </div>
+  </header>
+
+  <section class="card">
+    <form id="form" autocomplete="off">
+      <label class="field">
+        <span class="label">動画のURL</span>
+        <div class="input-row">
+          <input id="url" name="url" type="text" inputmode="url" spellcheck="false"
+                 placeholder="https://www.youtube.com/watch?v=..." required>
+          <button type="button" id="paste" class="ghost" title="クリップボードから貼り付け">貼り付け</button>
+        </div>
+        <span class="hint" id="domain-hint"></span>
+      </label>
+
+      <div class="row">
+        <div class="field grow">
+          <span class="label">形式</span>
+          <div class="seg" id="kind-seg" role="radiogroup"></div>
+        </div>
+        <div class="field" id="quality-field">
+          <span class="label" id="quality-label">画質</span>
+          <select id="quality"></select>
+        </div>
+      </div>
+
+      <button type="submit" id="submit" class="primary">
+        <span class="btn-label">ダウンロード</span>
+      </button>
+      <p class="legal">
+        著作権で保護されたコンテンツや、YouTube利用規約に反するダウンロードは行わないでください。
+        自己の権利のある動画・許諾済みの素材のみの利用を想定しています。
+      </p>
+    </form>
+  </section>
+
+  <section id="jobs" class="jobs" aria-live="polite"></section>
+
+  <footer class="foot">
+    <span id="stats">—</span>
+  </footer>
+</div>
+
+<template id="tpl-job">
+  <article class="card job">
+    <div class="job-top">
+      <div class="thumb"><img alt="" loading="lazy" decoding="async"></div>
+      <div class="meta">
+        <h2 class="title"></h2>
+        <p class="byline"></p>
+        <p class="tags"><span class="tag kind"></span><span class="tag size"></span></p>
+      </div>
+      <button type="button" class="icon cancel" title="キャンセル">✕</button>
+    </div>
+
+    <div class="progress-wrap">
+      <div class="bar"><div class="fill"></div></div>
+      <div class="progress-text">
+        <span class="pct">0%</span>
+        <span class="detail"></span>
+      </div>
+    </div>
+
+    <div class="alert error" hidden></div>
+
+    <div class="actions" hidden>
+      <a class="primary download" download>ファイルを保存</a>
+      <button type="button" class="ghost retry" hidden>もう一度ダウンロード</button>
+      <span class="expire"></span>
+    </div>
+  </article>
+</template>
+
+<script src="/static/app.js" defer></script>
+</body>
+</html>
