@@ -6,7 +6,7 @@ uvicorn[standard]>=0.32,<1.0
 # yt-dlp[default] pulls in yt-dlp-ejs (the JS challenge solver scripts that
 # YouTube now requires). See https://github.com/yt-dlp/yt-dlp/wiki/EJS
 # Keep this fresh: YouTube breaks extractors regularly, rebuild the image often.
-yt-dlp[default]>=2026.8.19
+yt-dlp[default]>=2026.10.21
 
 # External JS runtime required by yt-dlp for YouTube (Deno >= 2.3.0).
 # The PyPI wheel ships the official deno binary onto PATH.
