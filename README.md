@@ -9,6 +9,12 @@ Railway向けセルフホスト型ダウンローダーです。
 Free / Trial プランの **1GB** という一時ストレージでも破綻しません。
 
 ---
+## 🌐 English
+
+Self-hosted **YouTube downloader for Railway** - paste a URL in the browser and get **MP4 video / MP3 / M4A audio**. One Docker image with **FastAPI + yt-dlp + ffmpeg + Deno** (required for the YouTube JS challenge), designed to run **without a volume** on the 1 GB free-tier disk: files are deleted the moment streaming completes.
+
+- Async job queue + progress polling + HTTP Range streaming (survives Railway's 15-min / 5-min edge limits)
+- Protect your deployment with `ACCESS_TOKEN` - please use it only for content you have the rights to
 
 ## ⚠️ 先に読むこと（利用規約・法務）
 
